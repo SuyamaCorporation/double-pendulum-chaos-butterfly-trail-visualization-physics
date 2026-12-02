@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>二重振り子 カオスシミュレーション</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;700&display=swap" rel="stylesheet">
+<style>body { font-family: 'Noto Sans JP', sans-serif; background: #0f172a; }</style>
+</head>
+<body class="text-white min-h-screen flex flex-col items-center py-6 px-4">
+<h1 class="text-3xl font-bold mb-1 text-orange-300">二重振り子 カオスシミュレーション</h1>
+<p class="text-gray-400 text-sm mb-4">わずかな初期条件の違いが大きな差を生む「バタフライ効果」を可視化</p>
+
+<div class="flex gap-6 flex-wrap justify-center w-full max-w-6xl">
+  <div>
+    <canvas id="pendulumCanvas" width="560" height="560" aria-label="二重振り子カオス可視化" class="rounded-xl border border-gray-700"></canvas>
+  </div>
+
+  <div class="bg-gray-900 border border-gray-700 rounded-xl p-5 flex flex-col gap-4 w-64">
+    <div>
+      <label class="text-xs text-gray-400 block mb-1">重力 g: <span id="gravVal">9.8</span> m/s²</label>
+      <input type="range" id="gravSlider" min="1" max="30" step="0.5" value="9.8" class="w-full" aria-label="重力スライダー">
+    </div>
+    <div>
+      <label class="text-xs text-gray-400 block mb-1">棒1の長さ: <span id="l1Val">1.0</span></label>
+      <input type="range" id="l1Slider" min="0.5" max="2" step="0.1" value="1.0" class="w-full" aria-label="棒1の長さスライダー">
+    </div>
+    <div>
+      <label class="text-xs text-gray-400 block mb-1">棒2の長さ: <span id="l2Val">1.0</span></label>
+      <input type="range" id="l2Slider" min="0.5" max="2" step="0.1" value="1.0" class="w-full" aria-label="棒2の長さスライダー">
+    </div>
+    <div>
+      <label class="text-xs text-gray-400 block mb-1">質量1: <span id="m1Val">1.0</span></label>
+      <input type="range" id="m1Slider" min="0.5" max="3" step="0.1" value="1.0" class="w-full" aria-label="質量1スライダー">
+    </div>
+    <div>
+      <label class="text-xs text-gray-400 block mb-1">質量2: <span id="m2Val">1.0</span></label>
+      <input type="range" id="m2Slider" min="0.5" max="3" step="0.1" value="1.0" class="w-full" aria-label="質量2スライダー">
+    </div>
+    <div>
+      <label class="text-xs text-gray-400 block mb-1">初期ずれ角: <span id="deltaVal">0.001</span> rad</label>
+      <input type="range" id="deltaSlider" min="1" max="100" value="1" class="w-full" aria-label="初期ずれ角スライダー">
+    </div>
+    <div>
+      <label class="text-xs text-gray-400 block mb-1">軌跡の長さ: <span id="trailVal">500</span>点</label>
+      <input type="range" id="trailSlider" min="100" max="2000" step="100" value="500" class="w-full" aria-label="軌跡の長さスライダー">
+    </div>
+    <div class="flex gap-2">
+      <button id="resetBtn" class="flex-1 bg-orange-700 hover:bg-orange-600 text-white font-bold py-2 rounded text-sm transition" aria-label="リセット">リセット</button>
+      <button id="pauseBtn" class="flex-1 bg-gray-700 hover:bg-gray-600 text-white font-bold py-2 rounded text-sm transition" aria-label="一時停止">停止</button>
+    </div>
+    <div class="border-t border-gray-700 pt-2 text-xs space-y-1 text-gray-400">
+      <div class="flex gap-2 items-center"><span class="w-3 h-3 rounded-full bg-orange-400 inline-block"></span>振り子A（基準）</div>
+      <div class="flex gap-2 items-center"><span class="w-3 h-3 rounded-full bg-cyan-400 inline-block"></span>振り子B（わずかにずれ）</div>
+    </div>
+    <div id="chaosInfo" class="text-xs text-gray-500 mt-1"></div>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById('pendulumCanvas');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+const CX = W/2, CY = H*0.3;
+const SCALE = 110;
+
+let paused = false;
+let animId = null;
+
+function getParams() {
+  return {
+    g: parseFloat(document.getElementById('gravSlider').value),
+    L1: parseFloat(document.getElementById('l1Slider').value),
+    L2: parseFloat(document.getElementById('l2Slider').value),
+    m1: parseFloat(document.getElementById('m1Slider').value),
+    m2: parseFloat(document.getElementById('m2Slider').value),
+    delta: parseFloat(document.getElementById('deltaSlider').value) * 0.001,
+    trailLen: parseInt(document.getElementById('trailSlider').value),
+  };
+}
+
+class DoublePendulum {
+  constructor(theta1, theta2, color) {
+    this.theta1 = theta1;
+    this.theta2 = theta2;
+    this.omega1 = 0;
+    this.omega2 = 0;
+    this.color = color;
+    this.trail = [];
+  }
+
+  step(dt, g, L1, L2, m1, m2) {
+    // Runge-Kutta 4th order
+    const derivs = (th1, th2, om1, om2) => {
+      const dth = th2 - th1;
+      const denom1 = (m1 + m2) * L1 - m2 * L1 * Math.cos(dth) * Math.cos(dth);
+      const denom2 = (L2 / L1) * denom1;
+      const a1 = (m2 * L1 * om1*om1 * Math.sin(dth) * Math.cos(dth)
+                + m2 * g * Math.sin(th2) * Math.cos(dth)
+                + m2 * L2 * om2*om2 * Math.sin(dth)
+                - (m1 + m2) * g * Math.sin(th1)) / denom1;
+      const a2 = (-m2 * L2 * om2*om2 * Math.sin(dth) * Math.cos(dth)
+                 + (m1 + m2) * g * Math.sin(th1) * Math.cos(dth)
+                 - (m1 + m2) * L1 * om1*om1 * Math.sin(dth)
+                 - (m1 + m2) * g * Math.sin(th2)) / denom2;
+      return [om1, om2, a1, a2];
+    };
+
+    const rk = (th1, th2, om1, om2) => {
+      const [d1_1, d2_1, d3_1, d4_1] = derivs(th1, th2, om1, om2);
+      const [d1_2, d2_2, d3_2, d4_2] = derivs(th1+dt/2*d1_1, th2+dt/2*d2_1, om1+dt/2*d3_1, om2+dt/2*d4_1);
+      const [d1_3, d2_3, d3_3, d4_3] = derivs(th1+dt/2*d1_2, th2+dt/2*d2_2, om1+dt/2*d3_2, om2+dt/2*d4_2);
+      const [d1_4, d2_4, d3_4, d4_4] = derivs(th1+dt*d1_3, th2+dt*d2_3, om1+dt*d3_3, om2+dt*d4_3);
+      return [
+        th1 + dt/6*(d1_1+2*d1_2+2*d1_3+d1_4),
+        th2 + dt/6*(d2_1+2*d2_2+2*d2_3+d2_4),
+        om1 + dt/6*(d3_1+2*d3_2+2*d3_3+d3_4),
+        om2 + dt/6*(d4_1+2*d4_2+2*d4_3+d4_4),
+      ];
+    };
+
+    const [nt1, nt2, no1, no2] = rk(this.theta1, this.theta2, this.omega1, this.omega2);
+    this.theta1 = nt1; this.theta2 = nt2;
+    this.omega1 = no1; this.omega2 = no2;
+  }
+
+  getPos(L1, L2) {
+    const x1 = CX + SCALE * L1 * Math.sin(this.theta1);
+    const y1 = CY + SCALE * L1 * Math.cos(this.theta1);
+    const x2 = x1 + SCALE * L2 * Math.sin(this.theta2);
+    const y2 = y1 + SCALE * L2 * Math.cos(this.theta2);
+    return {x1, y1, x2, y2};
+  }
+}
+
+let pendA, pendB;
+
+function reset() {
+  const p = getParams();
+  const startTheta1 = Math.PI * 0.9;
+  const startTheta2 = Math.PI * 0.9;
+  pendA = new DoublePendulum(startTheta1, startTheta2, '#fb923c');
+  pendB = new DoublePendulum(startTheta1 + p.delta, startTheta2, '#67e8f9');
+}
+
+let lastTime = 0;
+function animate(timestamp) {
+  if (!paused) {
+    const p = getParams();
+    const dt = Math.min((timestamp - lastTime) / 1000, 0.05);
+
+    // 複数回ステップ（精度向上）
+    const steps = 10;
+    const stepDt = dt / steps;
+    for (let i = 0; i < steps; i++) {
+      pendA.step(stepDt, p.g, p.L1, p.L2, p.m1, p.m2);
+      pendB.step(stepDt, p.g, p.L1, p.L2, p.m1, p.m2);
+    }
+
+    const posA = pendA.getPos(p.L1, p.L2);
+    const posB = pendB.getPos(p.L1, p.L2);
+    pendA.trail.push({x: posA.x2, y: posA.y2});
+    pendB.trail.push({x: posB.x2, y: posB.y2});
+    if (pendA.trail.length > p.trailLen) pendA.trail.shift();
+    if (pendB.trail.length > p.trailLen) pendB.trail.shift();
+
+    // 描画
+    ctx.fillStyle = 'rgba(15,23,42,0.4)';
+    ctx.fillRect(0, 0, W, H);
+
+    // 軌跡
+    [pendA, pendB].forEach(pend => {
+      if (pend.trail.length < 2) return;
+      ctx.lineWidth = 1;
+      for (let i = 1; i < pend.trail.length; i++) {
+        const alpha = i / pend.trail.length;
+        ctx.strokeStyle = pend.color.replace(')', `,${alpha * 0.8})`).replace('rgb', 'rgba');
+        // 色を適用
+        const c = pend.color;
+        ctx.beginPath();
+        ctx.globalAlpha = alpha * 0.8;
+        ctx.strokeStyle = c;
+        ctx.moveTo(pend.trail[i-1].x, pend.trail[i-1].y);
+        ctx.lineTo(pend.trail[i].x, pend.trail[i].y);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+    });
+
+    // 振り子を描画
+    [pendA, pendB].forEach(pend => {
+      const pos = pend.getPos(p.L1, p.L2);
+      // 棒
+      ctx.strokeStyle = '#6b7280';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(CX, CY);
+      ctx.lineTo(pos.x1, pos.y1);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(pos.x1, pos.y1);
+      ctx.lineTo(pos.x2, pos.y2);
+      ctx.stroke();
+
+      // 質量
+      ctx.fillStyle = pend.color;
+      ctx.beginPath();
+      ctx.arc(pos.x1, pos.y1, p.m1 * 7, 0, Math.PI*2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(pos.x2, pos.y2, p.m2 * 7, 0, Math.PI*2);
+      ctx.fill();
+    });
+
+    // 支点
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.arc(CX, CY, 5, 0, Math.PI*2);
+    ctx.fill();
+
+    // 距離
+    const posA2 = pendA.getPos(p.L1, p.L2);
+    const posB2 = pendB.getPos(p.L1, p.L2);
+    const dist = Math.sqrt((posA2.x2-posB2.x2)**2 + (posA2.y2-posB2.y2)**2);
+    document.getElementById('chaosInfo').textContent = `軌跡の発散距離: ${dist.toFixed(1)}px`;
+  }
+  lastTime = timestamp;
+  animId = requestAnimationFrame(animate);
+}
+
+// スライダー更新
+[['gravSlider','gravVal',v=>v],['l1Slider','l1Val',v=>v],['l2Slider','l2Val',v=>v],
+ ['m1Slider','m1Val',v=>v],['m2Slider','m2Val',v=>v],
+ ['deltaSlider','deltaVal',v=>(parseFloat(v)*0.001).toFixed(3)],
+ ['trailSlider','trailVal',v=>v]
+].forEach(([id,vid,fmt]) => {
+  document.getElementById(id).addEventListener('input', function() {
+    document.getElementById(vid).textContent = fmt(this.value);
+  });
+});
+
+document.getElementById('resetBtn').addEventListener('click', () => {
+  reset();
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(0, 0, W, H);
+});
+document.getElementById('pauseBtn').addEventListener('click', function() {
+  paused = !paused;
+  this.textContent = paused ? '再開' : '停止';
+});
+
+ctx.fillStyle = '#0f172a';
+ctx.fillRect(0, 0, W, H);
+reset();
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>
